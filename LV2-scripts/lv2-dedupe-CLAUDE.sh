@@ -74,6 +74,7 @@ declare -A SEEN=()          # realpath of a bundle -> 1
 declare -A NEWEST=()        # bundle -> newest file time (epoch seconds)
 declare -A URI_BUNDLES=()   # plugin URI -> bundles that contain it (one per line)
 BUNDLES=()
+ALLB=()                     # every bundle found, also those without a binary (needed to see who depends on whom)
 
 command -v python3 >/dev/null || { say "python3 is needed to read the plugin definitions."; exit 1; }
 say "Step 1/4: looking for LV2 bundles in:"
@@ -95,6 +96,7 @@ for d in "${DIRS[@]}"; do
         [ -d "$b" ] || continue
         rb="$(realpath "$b")"
         [ -n "${SEEN[$rb]:-}" ] && continue
+        ALLB+=("$rb")
         # a plugin bundle has its own binary: a real .so file. Bundles without one (presets, data, or
         # "complement" bundles that only add a modgui and link to the .so of another bundle) are not plugins.
         [ -n "$(find "$rb" -type f -name '*.so' -print -quit 2>/dev/null)" ] || continue
@@ -172,14 +174,45 @@ for u in sorted(uris):
 PY
 }
 
-# 2. Read the plugin URIs and the age of every bundle
+# ---------------------------------------------------------------------------------------------------------------
+# lilv (lv2ls / lv2info) reads the plugin definitions when it is installed: it is the same code that the hosts use.
+# Every bundle is looked at on its own (a temporary folder with a link to it as the only LV2_PATH entry).
+HAVE_LILV=0
+command -v lv2ls > /dev/null 2>&1 && command -v lv2info > /dev/null 2>&1 && HAVE_LILV=1
+# Own, always-initialised variables (never the environment's TMP / TMPDIR names), removed only after a check.
+LILV_TMP=""
+BK_TMP=""
+safe_rm_tmp() {   # only ever removes a folder that this script created itself
+    case "$1" in
+        /*/.lv2dedupe.*|/*/.OLD_PLUGINS.*) [ -d "$1" ] && rm -rf -- "$1" ;;
+    esac
+}
+cleanup() { safe_rm_tmp "$LILV_TMP"; safe_rm_tmp "$BK_TMP"; }
+trap cleanup EXIT
+LILV_TMP="$(mktemp -d "${TMPDIR:-/tmp}/.lv2dedupe.XXXXXX")" || { say "Cannot create a temporary folder."; exit 1; }
+
+lilv_isolate() {   # lilv_isolate BUNDLE : LILV_TMP contains just a link to the bundle
+    [ -n "$LILV_TMP" ] && [ -d "$LILV_TMP" ] || return 1
+    find "$LILV_TMP" -mindepth 1 -maxdepth 1 -type l -delete
+    ln -s "$1" "$LILV_TMP/$(basename "$1")"
+}
+lilv_uris() {      # lilv_uris BUNDLE : the plugin URIs lilv finds in this bundle
+    lilv_isolate "$1"
+    LV2_PATH="$LILV_TMP" lv2ls 2> /dev/null
+}
+lilv_field() {     # lilv_field BUNDLE URI FIELD : first value of "Name:" / "Binary:" / "Bundle:" in lv2info
+    lilv_isolate "$1"
+    LV2_PATH="$LILV_TMP" lv2info "$2" 2> /dev/null | awk -v f="$3:" '$1 == f { sub(/^[^:]*:[ \t]*/, ""); print; exit }'
+}
+
+# 2. Read the age of every bundle and find the plugins that are installed twice
 i=0
 for b in "${BUNDLES[@]}"; do
     i=$((i + 1))
     bar "$i" "$total" "Step 2/4: reading $(basename "$b")"
     newest="$(find "$b" -type f -printf '%T@\n' 2>/dev/null | cut -d. -f1 | sort -n | tail -1)"
     NEWEST[$b]="${newest:-0}"
-
+    [ "$HAVE_LILV" -eq 1 ] && continue
     uris="$(plugin_uris "$b")"
     [ -z "$uris" ] && uris="bundle-name:$(basename "$b")"
     while IFS= read -r u; do
@@ -187,6 +220,55 @@ for b in "${BUNDLES[@]}"; do
         if [ -z "${URI_BUNDLES[$u]:-}" ]; then URI_BUNDLES[$u]="$b"; else URI_BUNDLES[$u]+=$'\n'"$b"; fi
     done <<< "$uris"
 done
+
+has_so() { [ -n "$(find "$1" -type f -name '*.so' -print -quit 2>/dev/null)" ]; }
+has_modgui() { [ -d "$1/modgui" ] || grep -qs 'modgui:' "$1"/*.ttl 2>/dev/null; }
+declare -A MODUI=()     # bundles that are a MOD-UI version: NEVER removed
+
+COMPL=()      # "original<TAB>complement" pairs that are kept
+if [ "$HAVE_LILV" -eq 1 ]; then
+    # lilv itself reports every plugin URI that it finds in two bundles ("Replacing version..." / "Ignoring bundle...").
+    # One lv2ls run over all plugin folders gives these pairs: URI, bundle that loses, bundle that wins.
+    EXIST=(); for d in "${DIRS[@]}"; do [ -d "$d" ] && EXIST+=("$d"); done
+    LPATH="$(IFS=:; echo "${EXIST[*]}")"
+    PAIRS="$(LV2_PATH="$LPATH" lv2ls 2>&1 >/dev/null | awk '
+        function clean(x) { sub(/^file:\/\//, "", x); sub(/\/$/, "", x); return x }
+        /Replacing version/ { u=$0; sub(/.*Replacing version [^ ]* of </, "", u); sub(/> from <.*/, "", u)
+                              a=$0; sub(/.* from </, "", a); sub(/>.*/, "", a); want=1; next }
+        /Ignoring bundle/   { a=$0; sub(/.*Ignoring bundle </, "", a); sub(/>.*/, "", a); u=""; want=2; next }
+        /found in </ && want==1 { b=$0; sub(/.* found in </, "", b); sub(/>.*/, "", b); print u "\t" clean(a) "\t" clean(b); want=0; next }
+        /Newer version of </ && want==2 { u=$0; sub(/.*Newer version of </, "", u); sub(/> loaded from <.*/, "", u)
+                              b=$0; sub(/.* loaded from </, "", b); sub(/>.*/, "", b); print u "\t" clean(a) "\t" clean(b); want=0; next }
+    ')"
+    npairs=0; [ -n "$PAIRS" ] && npairs="$(printf '%s\n' "$PAIRS" | wc -l)"
+    say "Step 2/4: lilv reports $npairs plugin URIs loaded from two bundles."
+    declare -A CSEEN=()
+    while IFS=$'\t' read -r u a b; do
+        [ -z "$u" ] && continue
+        # MOD-UI version: named omx-complement-*, or the only one of the two that has a modgui
+        for x in "$a" "$b"; do case "$(basename "$x")" in omx-complement-*) MODUI[$x]=1 ;; esac; done
+        if has_modgui "$a" && ! has_modgui "$b"; then MODUI[$a]=1; fi
+        if has_modgui "$b" && ! has_modgui "$a"; then MODUI[$b]=1; fi
+        if [ -n "${MODUI[$a]:-}" ] || [ -n "${MODUI[$b]:-}" ]; then
+            [ -z "${CSEEN[$a|$b]:-}" ] && { CSEEN[$a|$b]=1; COMPL+=("$a"$'\t'"$b"); }
+        elif has_so "$a" && has_so "$b"; then
+            # two bundles that each have their own binary: a real double
+            for x in "$a" "$b"; do
+                case $'\n'"${URI_BUNDLES[$u]:-}"$'\n' in *$'\n'"$x"$'\n'*) ;; *)
+                    if [ -z "${URI_BUNDLES[$u]:-}" ]; then URI_BUNDLES[$u]="$x"; else URI_BUNDLES[$u]+=$'\n'"$x"; fi ;; esac
+            done
+        elif [ -z "${CSEEN[$a|$b]:-}" ]; then
+            CSEEN[$a|$b]=1; COMPL+=("$a"$'\t'"$b")
+        fi
+    done <<< "$PAIRS"
+    if [ "${#COMPL[@]}" -gt 0 ]; then
+        say "Step 2/4: ${#COMPL[@]} complement bundles found. They are the MOD-UI version of a plugin, so BOTH are kept:"
+        for pr in "${COMPL[@]}"; do
+            IFS=$'\t' read -r a b <<< "$pr"
+            printf '   %s  +  %s\n' "$(basename "$a")" "$(basename "$b")"
+        done | sort
+    fi
+fi
 say "Step 2/4: read $total bundles."
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -294,6 +376,28 @@ ask() {  # ask KEEPER CANDIDATE ; sets ANSWER: cand | keep | none
     done
 }
 
+# A bundle whose files another bundle refers to (a complement bundle uses its binary) is never removed.
+used_by_other() {   # used_by_other BUNDLE : sets USED_BY
+    local o
+    for o in "${ALLB[@]}"; do
+        [ "$o" = "$1" ] && continue
+        if grep -qF -- "$1/" "$o"/*.ttl 2> /dev/null; then USED_BY="$o"; return 0; fi
+    done
+    return 1
+}
+try_remove() {      # try_remove BUNDLE REASON
+    case "$(basename "$1")" in omx-complement-*) MODUI[$1]=1 ;; esac
+    if [ -n "${MODUI[$1]:-}" ]; then
+        say "   -> NOT removed, it is the MOD-UI version: $1"
+        return 1
+    fi
+    if used_by_other "$1"; then
+        say "   -> NOT removed, it is used by $USED_BY: $1"
+        return 1
+    fi
+    REMOVE[$1]="$2"
+}
+
 say "Step 3/4: checking for double plugins..."
 found=0
 while IFS= read -r uri; do
@@ -322,13 +426,12 @@ while IFS= read -r uri; do
         if conflict_check "$cand" "$keeper"; then
             ask "$keeper" "$cand"
             case "$ANSWER" in
-                cand) REMOVE[$cand]="chosen (conflict), double of ${uri%%$'\t'*}" ;;
-                keep) REMOVE[$keeper]="chosen (conflict), double of ${uri%%$'\t'*}"; keeper="$cand" ;;
+                cand) try_remove "$cand" "chosen (conflict)" ;;
+                keep) try_remove "$keeper" "chosen (conflict)"; keeper="$cand" ;;
                 *)    say "   -> no action for $cand" ;;
             esac
         else
-            REMOVE[$cand]="older double of ${uri%%$'\t'*}"
-            say "   -> oldest, to be removed: $cand"
+            try_remove "$cand" "older double" && say "   -> oldest, to be removed: $cand"
         fi
     done
 done < <(printf '%s\n' "${!URI_BUNDLES[@]}" | sort)
@@ -350,14 +453,13 @@ fi
 # 4. One backup archive, then remove
 say ""
 say "Step 4/4: backup to $BACKUP and removal"
-TMP="$(mktemp -d "$(dirname "$BACKUP")/.OLD_PLUGINS.XXXXXX")" || { say "Cannot create a temporary folder next to $BACKUP"; exit 1; }
-trap 'rm -rf "$TMP"' EXIT
+BK_TMP="$(mktemp -d "$(dirname "$BACKUP")/.OLD_PLUGINS.XXXXXX")" || { say "Cannot create a temporary folder next to $BACKUP"; exit 1; }
 
 if [ -f "$BACKUP" ]; then
     say "   $BACKUP exists: new plugins are added to it."
-    gzip -dc "$BACKUP" > "$TMP/old.tar" || { say "Cannot read the existing backup. Nothing removed."; exit 1; }
+    gzip -dc "$BACKUP" > "$BK_TMP/old.tar" || { say "Cannot read the existing backup. Nothing removed."; exit 1; }
 else
-    tar -cf "$TMP/old.tar" -T /dev/null
+    tar -cf "$BK_TMP/old.tar" -T /dev/null
 fi
 
 list=("${!REMOVE[@]}")
@@ -365,24 +467,24 @@ n=0; tot=${#list[@]}
 for b in "${list[@]}"; do
     n=$((n + 1))
     bar "$n" "$tot" "backing up $(basename "$b")"
-    tar -rf "$TMP/old.tar" -C / "${b#/}" || { say "Backup failed for $b. Nothing removed."; exit 1; }
+    tar -rf "$BK_TMP/old.tar" -C / "${b#/}" || { say "Backup failed for $b. Nothing removed."; exit 1; }
 done
 say "   compressing..."
-gzip -c "$TMP/old.tar" > "$TMP/new.tar.gz" || { say "Compression failed. Nothing removed."; exit 1; }
+gzip -c "$BK_TMP/old.tar" > "$BK_TMP/new.tar.gz" || { say "Compression failed. Nothing removed."; exit 1; }
 
 say "   verifying the archive..."
 for b in "${list[@]}"; do
-    tar -tzf "$TMP/new.tar.gz" "${b#/}/" > /dev/null 2>&1 || tar -tzf "$TMP/new.tar.gz" 2>/dev/null | grep -q "^${b#/}/" \
+    tar -tzf "$BK_TMP/new.tar.gz" "${b#/}/" > /dev/null 2>&1 || tar -tzf "$BK_TMP/new.tar.gz" 2>/dev/null | grep -q "^${b#/}/" \
         || { say "Backup check failed for $b. Nothing removed."; exit 1; }
 done
-mv -f "$TMP/new.tar.gz" "$BACKUP" || { say "Cannot write $BACKUP. Nothing removed."; exit 1; }
+mv -f "$BK_TMP/new.tar.gz" "$BACKUP" || { say "Cannot write $BACKUP. Nothing removed."; exit 1; }
 say "   backup ready: $BACKUP ($(du -h "$BACKUP" | cut -f1))"
 
 n=0
 for b in "${list[@]}"; do
     n=$((n + 1))
     bar "$n" "$tot" "removing $(basename "$b")"
-    rm -rf -- "$b"
+    case "$b" in */*.lv2) [ -d "$b" ] && rm -rf -- "$b" ;; *) say "Refusing to remove $b (not a .lv2 folder)" ;; esac
 done
 say "Done: removed ${#list[@]} bundle(s). They are in $BACKUP."
 say "Restore with:  sudo tar -xzf $BACKUP -C /"
