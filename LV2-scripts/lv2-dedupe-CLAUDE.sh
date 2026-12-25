@@ -95,8 +95,9 @@ for d in "${DIRS[@]}"; do
         [ -d "$b" ] || continue
         rb="$(realpath "$b")"
         [ -n "${SEEN[$rb]:-}" ] && continue
-        # a plugin bundle has a binary; bundles without any .so (presets, data) are not plugins
-        [ -n "$(find "$rb" -name '*.so' -print -quit 2>/dev/null)" ] || continue
+        # a plugin bundle has its own binary: a real .so file. Bundles without one (presets, data, or
+        # "complement" bundles that only add a modgui and link to the .so of another bundle) are not plugins.
+        [ -n "$(find "$rb" -type f -name '*.so' -print -quit 2>/dev/null)" ] || continue
         SEEN[$rb]=1
         BUNDLES+=("$rb")
     done
