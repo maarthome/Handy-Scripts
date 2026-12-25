@@ -29,6 +29,12 @@ done
 shift $((OPTIND - 1))
 
 # ---------------------------------------------------------------------------------------------------------------
+# Colours (only on a terminal, off when NO_COLOR is set): executables green, newest files orange
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
+    GREEN=$'\033[1;32m'; ORANGE=$'\033[38;5;208m'; RESET=$'\033[0m'
+else
+    GREEN=''; ORANGE=''; RESET=''
+fi
 say()  { printf '\r\033[K%s\n' "$*"; }
 bar()  {  # bar CURRENT TOTAL LABEL
     local cur=$1 tot=$2 label=$3 w=30 f
@@ -239,13 +245,13 @@ ask() {  # ask KEEPER CANDIDATE ; sets ANSWER: cand | keep | none
     say "CONFLICT: a file in the directory to be removed is the same date/time as, or newer than, the one kept."
     say "   Files concerned (first 5 of ${#CONFLICT_FILES[@]}): ${CONFLICT_FILES[*]:0:5}"
     say ""
-    say "EXECUTABLE (plugin binary):"
-    say "$(printf '   %-14s  %s' 'KEPT' "$(bin_info "$keep")")"
-    say "$(printf '   %-14s  %s' 'TO BE REMOVED' "$(bin_info "$cand")")"
+    say "${GREEN}EXECUTABLE (plugin binary):${RESET}"
+    say "${GREEN}$(printf '   %-14s  %s' 'KEPT' "$(bin_info "$keep")")${RESET}"
+    say "${GREEN}$(printf '   %-14s  %s' 'TO BE REMOVED' "$(bin_info "$cand")")${RESET}"
     say ""
-    say "NEWEST FILE:"
-    say "$(printf '   %-14s  %s' 'KEPT' "$(newest_one "$keep")")"
-    say "$(printf '   %-14s  %s' 'TO BE REMOVED' "$(newest_one "$cand")")"
+    say "${ORANGE}NEWEST FILE:${RESET}"
+    say "${ORANGE}$(printf '   %-14s  %s' 'KEPT' "$(newest_one "$keep")")${RESET}"
+    say "${ORANGE}$(printf '   %-14s  %s' 'TO BE REMOVED' "$(newest_one "$cand")")${RESET}"
     say ""
     say "SIDE BY SIDE (dates aligned):"
     compare_table "$keep" "$cand"
@@ -285,10 +291,10 @@ while IFS= read -r uri; do
     say ""
     say "Double plugin: ${uri//$'\t'/   name: }"
     w=0; for m in "${sorted[@]}"; do [ "${#m}" -gt "$w" ] && w=${#m}; done
-    say "   Executable (plugin binary):"
-    for m in "${sorted[@]}"; do say "$(printf '      %-*s  %s' "$w" "$m" "$(bin_info "$m")")"; done
-    say "   Newest file:"
-    for m in "${sorted[@]}"; do say "$(printf '      %-*s  %s' "$w" "$m" "$(newest_one "$m")")"; done
+    say "${GREEN}   Executable (plugin binary):${RESET}"
+    for m in "${sorted[@]}"; do say "${GREEN}$(printf '      %-*s  %s' "$w" "$m" "$(bin_info "$m")")${RESET}"; done
+    say "${ORANGE}   Newest file:${RESET}"
+    for m in "${sorted[@]}"; do say "${ORANGE}$(printf '      %-*s  %s' "$w" "$m" "$(newest_one "$m")")${RESET}"; done
     found=1
 
     for cand in "${sorted[@]:1}"; do
