@@ -29,13 +29,16 @@ done
 shift $((OPTIND - 1))
 
 # ---------------------------------------------------------------------------------------------------------------
-# Colours (only on a terminal, off when NO_COLOR is set): executables green, newest files orange
+# Colours (only on a terminal, off when NO_COLOR is set): executables green, newest files orange,
+# dates and times in those lines bright blue
 if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
-    GREEN=$'\033[1;32m'; ORANGE=$'\033[38;5;208m'; RESET=$'\033[0m'
+    GREEN=$'\033[1;32m'; ORANGE=$'\033[38;5;208m'; BLUE=$'\033[1;94m'; RESET=$'\033[0m'
 else
-    GREEN=''; ORANGE=''; RESET=''
+    GREEN=''; ORANGE=''; BLUE=''; RESET=''
 fi
 say()  { printf '\r\033[K%s\n' "$*"; }
+# cline COLOUR PREFIX INFO : a coloured line whose date and time (first 19 characters of INFO) are bright blue
+cline() { say "$1$2${BLUE}${3:0:19}$1${3:19}${RESET}"; }
 bar()  {  # bar CURRENT TOTAL LABEL
     local cur=$1 tot=$2 label=$3 w=30 f
     [ "$tot" -lt 1 ] && tot=1
@@ -246,12 +249,12 @@ ask() {  # ask KEEPER CANDIDATE ; sets ANSWER: cand | keep | none
     say "   Files concerned (first 5 of ${#CONFLICT_FILES[@]}): ${CONFLICT_FILES[*]:0:5}"
     say ""
     say "${GREEN}EXECUTABLE (plugin binary):${RESET}"
-    say "${GREEN}$(printf '   %-14s  %s' 'KEPT' "$(bin_info "$keep")")${RESET}"
-    say "${GREEN}$(printf '   %-14s  %s' 'TO BE REMOVED' "$(bin_info "$cand")")${RESET}"
+    cline "$GREEN" "$(printf '   %-14s  ' 'KEPT')" "$(bin_info "$keep")"
+    cline "$GREEN" "$(printf '   %-14s  ' 'TO BE REMOVED')" "$(bin_info "$cand")"
     say ""
     say "${ORANGE}NEWEST FILE:${RESET}"
-    say "${ORANGE}$(printf '   %-14s  %s' 'KEPT' "$(newest_one "$keep")")${RESET}"
-    say "${ORANGE}$(printf '   %-14s  %s' 'TO BE REMOVED' "$(newest_one "$cand")")${RESET}"
+    cline "$ORANGE" "$(printf '   %-14s  ' 'KEPT')" "$(newest_one "$keep")"
+    cline "$ORANGE" "$(printf '   %-14s  ' 'TO BE REMOVED')" "$(newest_one "$cand")"
     say ""
     say "SIDE BY SIDE (dates aligned):"
     compare_table "$keep" "$cand"
@@ -292,9 +295,9 @@ while IFS= read -r uri; do
     say "Double plugin: ${uri//$'\t'/   name: }"
     w=0; for m in "${sorted[@]}"; do [ "${#m}" -gt "$w" ] && w=${#m}; done
     say "${GREEN}   Executable (plugin binary):${RESET}"
-    for m in "${sorted[@]}"; do say "${GREEN}$(printf '      %-*s  %s' "$w" "$m" "$(bin_info "$m")")${RESET}"; done
+    for m in "${sorted[@]}"; do cline "$GREEN" "$(printf '      %-*s  ' "$w" "$m")" "$(bin_info "$m")"; done
     say "${ORANGE}   Newest file:${RESET}"
-    for m in "${sorted[@]}"; do say "${ORANGE}$(printf '      %-*s  %s' "$w" "$m" "$(newest_one "$m")")${RESET}"; done
+    for m in "${sorted[@]}"; do cline "$ORANGE" "$(printf '      %-*s  ' "$w" "$m")" "$(newest_one "$m")"; done
     found=1
 
     for cand in "${sorted[@]:1}"; do
