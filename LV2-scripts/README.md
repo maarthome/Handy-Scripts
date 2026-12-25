@@ -7,6 +7,10 @@ bundle. Removed bundles go into one backup, `/OLD_PLUGINS.tar.gz`. If a file in 
 the same date and time as, or is newer than, the one kept, nothing is removed automatically: both folders
 are listed and you choose which to remove, or no action.
 
+Searched folders (plugin folders only, `$LV2_PATH` is not used): `/usr/lib/lv2`, `/usr/lib/<arch>/lv2`,
+`/usr/local/lib/lv2`, `/usr/local/lib/<arch>/lv2`, `~/.lv2`, `/zynthian/zynthian-plugins/lv2`.
+Other folders can be given as arguments.
+
 Preview first (changes nothing), then run:
 
     ./lv2-dedupe-CLAUDE.sh -n

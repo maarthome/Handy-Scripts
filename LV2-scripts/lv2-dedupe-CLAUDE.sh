@@ -11,7 +11,8 @@
 #
 # Usage:  ./lv2-dedupe-CLAUDE.sh [-n] [LV2 DIRECTORY ...]
 #   -n   dry run: show what would happen, change nothing (also never asks, conflicts count as "no action")
-#   default directories: $LV2_PATH entries, /usr/lib/lv2, /usr/local/lib/lv2, ~/.lv2, /zynthian/zynthian-plugins/lv2
+#   default directories (plugin folders only, $LV2_PATH is not used): /usr/lib/lv2, /usr/lib/<arch>/lv2,
+#   /usr/local/lib/lv2, /usr/local/lib/<arch>/lv2, ~/.lv2, /zynthian/zynthian-plugins/lv2
 #   BACKUP=/path/file.tar.gz   use another backup file (default /OLD_PLUGINS.tar.gz)
 
 set -u
@@ -63,8 +64,10 @@ DIRS=()
 if [ "$#" -gt 0 ]; then
     DIRS=("$@")
 else
-    IFS=':' read -r -a lvp <<< "${LV2_PATH:-}"
-    DIRS=("${lvp[@]}" /usr/lib/lv2 /usr/local/lib/lv2 "$REAL_HOME/.lv2" /zynthian/zynthian-plugins/lv2)
+    # Only real plugin folders. $LV2_PATH is NOT used: on the Zynthian it also lists preset, widget and
+    # UI folders, which are no plugin directories.
+    MA="$(uname -m)-linux-gnu"
+    DIRS=(/usr/lib/lv2 "/usr/lib/$MA/lv2" /usr/local/lib/lv2 "/usr/local/lib/$MA/lv2" "$REAL_HOME/.lv2" /zynthian/zynthian-plugins/lv2)
 fi
 
 declare -A SEEN=()          # realpath of a bundle -> 1
@@ -74,9 +77,15 @@ BUNDLES=()
 
 command -v python3 >/dev/null || { say "python3 is needed to read the plugin definitions."; exit 1; }
 say "Step 1/4: looking for LV2 bundles in:"
+declare -A DIRSEEN=()
+UNIQ=()
 for d in "${DIRS[@]}"; do
-    [ -n "$d" ] && [ -d "$d" ] && say "   $d"
+    [ -n "$d" ] && [ -d "$d" ] || continue
+    rd="$(realpath "$d")"
+    [ -n "${DIRSEEN[$rd]:-}" ] && continue
+    DIRSEEN[$rd]=1; UNIQ+=("$rd"); say "   $rd"
 done
+DIRS=("${UNIQ[@]}")
 
 for d in "${DIRS[@]}"; do
     [ -n "$d" ] && [ -d "$d" ] || continue
