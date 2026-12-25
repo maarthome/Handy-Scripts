@@ -63,6 +63,7 @@ declare -A NEWEST=()        # bundle -> newest file time (epoch seconds)
 declare -A URI_BUNDLES=()   # plugin URI -> bundles that contain it (one per line)
 BUNDLES=()
 
+command -v python3 >/dev/null || { say "python3 is needed to read the plugin definitions."; exit 1; }
 say "Step 1/4: looking for LV2 bundles in:"
 for d in "${DIRS[@]}"; do
     [ -n "$d" ] && [ -d "$d" ] && say "   $d"
@@ -87,6 +88,34 @@ fi
 
 # ---------------------------------------------------------------------------------------------------------------
 # 2. Read the plugin URIs and the age of every bundle
+# plugin_uris BUNDLE : the URIs of the plugins DEFINED in the bundle (a statement "<uri> a lv2:...Plugin").
+# Only the type list of the statement counts, and presets (presets.ttl, pset:Preset) are ignored: a preset
+# name or label that contains the word "Plugin" must never make two different plugins look like doubles.
+plugin_uris() {
+    python3 - "$1" <<'PY'
+import os, re, sys
+bundle = sys.argv[1]
+stmt = re.compile(r'(<[^>\s]+>)\s+(?:a|rdf:type)\s+((?:[^;.<]|<[^>]*>)*)')
+def scan(path):
+    try:
+        text = open(path, errors='replace').read()
+    except OSError:
+        return set()
+    found = set()
+    for m in stmt.finditer(text):
+        types = m.group(2)
+        if re.search(r'Plugin\b', types) and 'Preset' not in types:
+            found.add(m.group(1)[1:-1])
+    return found
+uris = scan(os.path.join(bundle, 'manifest.ttl'))
+if not uris:
+    for f in sorted(os.listdir(bundle)):
+        if f.endswith('.ttl') and f not in ('manifest.ttl', 'presets.ttl'):
+            uris |= scan(os.path.join(bundle, f))
+print("\n".join(sorted(uris)))
+PY
+}
+
 i=0
 for b in "${BUNDLES[@]}"; do
     i=$((i + 1))
@@ -94,9 +123,7 @@ for b in "${BUNDLES[@]}"; do
     newest="$(find "$b" -type f -printf '%T@\n' 2>/dev/null | cut -d. -f1 | sort -n | tail -1)"
     NEWEST[$b]="${newest:-0}"
 
-    uris="$(cat "$b"/manifest.ttl "$b"/*.ttl 2>/dev/null | tr '\n\r' '  ' \
-            | grep -oE '<[^>]+>[[:space:]]+(a|rdf:type)[[:space:]]+[^.]*Plugin' \
-            | sed -E 's/^<([^>]+)>.*/\1/' | sort -u)"
+    uris="$(plugin_uris "$b")"
     [ -z "$uris" ] && uris="bundle-name:$(basename "$b")"
     while IFS= read -r u; do
         [ -z "$u" ] && continue
