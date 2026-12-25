@@ -82,6 +82,8 @@ UNIQ=()
 for d in "${DIRS[@]}"; do
     [ -n "$d" ] && [ -d "$d" ] || continue
     rd="$(realpath "$d")"
+    case "$rd" in */presets|*/presets/*|*/lv2-presets*|*/lv2-widgets*)   # e.g. ~/.lv2 is a link to a presets folder on the Zynthian
+        say "   (skipped, not a plugin folder: $d -> $rd)"; continue ;; esac
     [ -n "${DIRSEEN[$rd]:-}" ] && continue
     DIRSEEN[$rd]=1; UNIQ+=("$rd"); say "   $rd"
 done
@@ -93,12 +95,15 @@ for d in "${DIRS[@]}"; do
         [ -d "$b" ] || continue
         rb="$(realpath "$b")"
         [ -n "${SEEN[$rb]:-}" ] && continue
+        # a plugin bundle has a binary; bundles without any .so (presets, data) are not plugins
+        [ -n "$(find "$rb" -name '*.so' -print -quit 2>/dev/null)" ] || continue
         SEEN[$rb]=1
         BUNDLES+=("$rb")
     done
 done
 
 total=${#BUNDLES[@]}
+say "   found $total plugin bundles"
 if [ "$total" -eq 0 ]; then
     say "No LV2 bundles found."
     exit 0
