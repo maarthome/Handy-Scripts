@@ -200,6 +200,11 @@ newest_files() {
         | awk -F'\t' -v ind="$2" '{ printf "%s%s  %s\n", ind, substr($2,1,19), $3 }'
 }
 
+# newest_one BUNDLE : "YYYY-MM-DD HH:MM:SS  path" of the newest file
+newest_one() {
+    newest_files "$1" "" | head -1
+}
+
 # Every listing uses the same fixed-width columns, so dates and times line up exactly (also between two listings):
 #   YYYY-MM-DD HH:MM:SS  <size, 12 wide>  <path inside the bundle>
 list_dir() {
@@ -234,15 +239,13 @@ ask() {  # ask KEEPER CANDIDATE ; sets ANSWER: cand | keep | none
     say "CONFLICT: a file in the directory to be removed is the same date/time as, or newer than, the one kept."
     say "   Files concerned (first 5 of ${#CONFLICT_FILES[@]}): ${CONFLICT_FILES[*]:0:5}"
     say ""
-    say "EXECUTABLE (plugin binary), date and time:"
+    say "EXECUTABLE (plugin binary):"
     say "$(printf '   %-14s  %s' 'KEPT' "$(bin_info "$keep")")"
     say "$(printf '   %-14s  %s' 'TO BE REMOVED' "$(bin_info "$cand")")"
     say ""
-    say "THE TWO NEWEST FILES:"
-    say "   KEPT"
-    newest_files "$keep" "      "
-    say "   TO BE REMOVED"
-    newest_files "$cand" "      "
+    say "NEWEST FILE:"
+    say "$(printf '   %-14s  %s' 'KEPT' "$(newest_one "$keep")")"
+    say "$(printf '   %-14s  %s' 'TO BE REMOVED' "$(newest_one "$cand")")"
     say ""
     say "SIDE BY SIDE (dates aligned):"
     compare_table "$keep" "$cand"
@@ -282,10 +285,10 @@ while IFS= read -r uri; do
     say ""
     say "Double plugin: ${uri//$'\t'/   name: }"
     w=0; for m in "${sorted[@]}"; do [ "${#m}" -gt "$w" ] && w=${#m}; done
-    for m in "${sorted[@]}"; do
-        say "$(printf '   %-*s   newest file: %s   binary: %s' "$w" "$m" "$(human "${NEWEST[$m]}")" "$(bin_info "$m")")"
-        newest_files "$m" "        two newest files: " | sed '2s/two newest files: /                  /'
-    done
+    say "   Executable (plugin binary):"
+    for m in "${sorted[@]}"; do say "$(printf '      %-*s  %s' "$w" "$m" "$(bin_info "$m")")"; done
+    say "   Newest file:"
+    for m in "${sorted[@]}"; do say "$(printf '      %-*s  %s' "$w" "$m" "$(newest_one "$m")")"; done
     found=1
 
     for cand in "${sorted[@]:1}"; do
