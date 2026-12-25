@@ -83,7 +83,7 @@ for d in "${DIRS[@]}"; do
     [ -n "$d" ] && [ -d "$d" ] || continue
     rd="$(realpath "$d")"
     case "$rd" in */presets|*/presets/*|*/lv2-presets*|*/lv2-widgets*)   # e.g. ~/.lv2 is a link to a presets folder on the Zynthian
-        say "   (skipped, not a plugin folder: $d -> $rd)"; continue ;; esac
+        continue ;; esac
     [ -n "${DIRSEEN[$rd]:-}" ] && continue
     DIRSEEN[$rd]=1; UNIQ+=("$rd"); say "   $rd"
 done
