@@ -185,6 +185,15 @@ conflict_check() {
     [ "${#CONFLICT_FILES[@]}" -gt 0 ]
 }
 
+# bin_info BUNDLE : "YYYY-MM-DD HH:MM:SS  name.so" of the plugin executable (the newest *.so in the bundle)
+bin_info() {
+    local line
+    line="$(find "$1" -type f -name '*.so' -printf '%T@\t%TY-%Tm-%Td %TH:%TM:%TS\t%P\n' 2>/dev/null | sort -n | tail -1)"
+    if [ -z "$line" ]; then printf '%-19s  %s' "(no .so found)" ""; return; fi
+    IFS=$'\t' read -r _ t name <<< "$line"
+    printf '%s  %s' "${t:0:19}" "$name"
+}
+
 # Every listing uses the same fixed-width columns, so dates and times line up exactly (also between two listings):
 #   YYYY-MM-DD HH:MM:SS  <size, 12 wide>  <path inside the bundle>
 list_dir() {
@@ -218,6 +227,10 @@ ask() {  # ask KEEPER CANDIDATE ; sets ANSWER: cand | keep | none
     say "=================================================================================================="
     say "CONFLICT: a file in the directory to be removed is the same date/time as, or newer than, the one kept."
     say "   Files concerned (first 5 of ${#CONFLICT_FILES[@]}): ${CONFLICT_FILES[*]:0:5}"
+    say ""
+    say "EXECUTABLE (plugin binary), date and time:"
+    say "$(printf '   %-14s  %s' 'KEPT' "$(bin_info "$keep")")"
+    say "$(printf '   %-14s  %s' 'TO BE REMOVED' "$(bin_info "$cand")")"
     say ""
     say "SIDE BY SIDE (dates aligned):"
     compare_table "$keep" "$cand"
@@ -257,7 +270,7 @@ while IFS= read -r uri; do
     say ""
     say "Double plugin: ${uri//$'\t'/   name: }"
     w=0; for m in "${sorted[@]}"; do [ "${#m}" -gt "$w" ] && w=${#m}; done
-    for m in "${sorted[@]}"; do say "$(printf '   %-*s   newest file: %s' "$w" "$m" "$(human "${NEWEST[$m]}")")"; done
+    for m in "${sorted[@]}"; do say "$(printf '   %-*s   newest file: %s   binary: %s' "$w" "$m" "$(human "${NEWEST[$m]}")" "$(bin_info "$m")")"; done
     found=1
 
     for cand in "${sorted[@]:1}"; do
@@ -283,7 +296,7 @@ if [ "${#REMOVE[@]}" -eq 0 ]; then say ""; say "Nothing selected for removal."; 
 
 say ""
 say "To be removed (${#REMOVE[@]}):"
-for b in "${!REMOVE[@]}"; do say "   $b"; done | sort
+for b in "${!REMOVE[@]}"; do say "$(printf '   %s   binary: %s' "$b" "$(bin_info "$b")")"; done | sort
 
 if [ "$DRY" -eq 1 ]; then
     say ""
