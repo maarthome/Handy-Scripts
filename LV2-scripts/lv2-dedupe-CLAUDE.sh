@@ -87,8 +87,8 @@ if [ "$total" -eq 0 ]; then
 fi
 
 # ---------------------------------------------------------------------------------------------------------------
-# 2. Read the plugin URIs and the age of every bundle
-# plugin_uris BUNDLE : the URIs of the plugins DEFINED in the bundle (a statement "<uri> a lv2:...Plugin").
+# plugin_uris BUNDLE : prints "URI<TAB>NAME" for every plugin DEFINED in the bundle (a statement
+# "<uri> a lv2:...Plugin" with its doap:name). Two bundles are only doubles when URI *and* name are the same.
 # Only the type list of the statement counts, and presets (presets.ttl, pset:Preset) are ignored: a preset
 # name or label that contains the word "Plugin" must never make two different plugins look like doubles.
 plugin_uris() {
@@ -96,7 +96,27 @@ plugin_uris() {
 import os, re, sys
 bundle = sys.argv[1]
 stmt = re.compile(r'(<[^>\s]+>)\s+(?:a|rdf:type)\s+((?:[^;.<]|<[^>]*>)*)')
-def scan(path):
+namere = [re.compile(r'doap:name\s+"((?:[^"\\]|\\.)*)"'), re.compile(r'lv2:name\s+"((?:[^"\\]|\\.)*)"'),
+          re.compile(r'rdfs:label\s+"((?:[^"\\]|\\.)*)"')]
+
+def block(text, start):
+    """text of the Turtle statement that begins at start (up to the closing full stop)"""
+    i, n, instr, iri = start, len(text), False, False
+    while i < n:
+        c = text[i]
+        if instr:
+            if c == '\\': i += 1
+            elif c == '"': instr = False
+        elif iri:
+            if c == '>': iri = False
+        elif c == '"': instr = True
+        elif c == '<': iri = True
+        elif c == '.' and (i + 1 >= n or text[i + 1] in ' \t\r\n'):
+            return text[start:i]
+        i += 1
+    return text[start:]
+
+def scan(path, names):
     try:
         text = open(path, errors='replace').read()
     except OSError:
@@ -105,17 +125,30 @@ def scan(path):
     for m in stmt.finditer(text):
         types = m.group(2)
         if re.search(r'Plugin\b', types) and 'Preset' not in types:
-            found.add(m.group(1)[1:-1])
+            uri = m.group(1)[1:-1]
+            found.add(uri)
+            blk = block(text, m.start())
+            for rx in namere:
+                nm = rx.search(blk)
+                if nm:
+                    names.setdefault(uri, nm.group(1).strip())
+                    break
     return found
-uris = scan(os.path.join(bundle, 'manifest.ttl'))
+
+names = {}
+files = [f for f in sorted(os.listdir(bundle)) if f.endswith('.ttl') and f not in ('manifest.ttl', 'presets.ttl')]
+uris = scan(os.path.join(bundle, 'manifest.ttl'), names)
+others = set()
+for f in files:
+    others |= scan(os.path.join(bundle, f), names)
 if not uris:
-    for f in sorted(os.listdir(bundle)):
-        if f.endswith('.ttl') and f not in ('manifest.ttl', 'presets.ttl'):
-            uris |= scan(os.path.join(bundle, f))
-print("\n".join(sorted(uris)))
+    uris = others
+for u in sorted(uris):
+    print(u + "\t" + names.get(u, "").lower())
 PY
 }
 
+# 2. Read the plugin URIs and the age of every bundle
 i=0
 for b in "${BUNDLES[@]}"; do
     i=$((i + 1))
@@ -194,7 +227,7 @@ while IFS= read -r uri; do
     mapfile -t sorted < <(for m in "${live[@]}"; do printf '%s\t%s\n' "${NEWEST[$m]}" "$m"; done | sort -t$'\t' -k1,1nr -k2,2 | cut -f2)
     keeper="${sorted[0]}"
     say ""
-    say "Double plugin: $uri"
+    say "Double plugin: ${uri//$'\t'/   name: }"
     for m in "${sorted[@]}"; do say "   $m   (newest file: $(human "${NEWEST[$m]}"))"; done
     found=1
 
@@ -205,12 +238,12 @@ while IFS= read -r uri; do
         if conflict_check "$cand" "$keeper"; then
             ask "$keeper" "$cand"
             case "$ANSWER" in
-                cand) REMOVE[$cand]="chosen (conflict), double of $uri" ;;
-                keep) REMOVE[$keeper]="chosen (conflict), double of $uri"; keeper="$cand" ;;
+                cand) REMOVE[$cand]="chosen (conflict), double of ${uri%%$'\t'*}" ;;
+                keep) REMOVE[$keeper]="chosen (conflict), double of ${uri%%$'\t'*}"; keeper="$cand" ;;
                 *)    say "   -> no action for $cand" ;;
             esac
         else
-            REMOVE[$cand]="older double of $uri"
+            REMOVE[$cand]="older double of ${uri%%$'\t'*}"
             say "   -> oldest, to be removed: $cand"
         fi
     done
