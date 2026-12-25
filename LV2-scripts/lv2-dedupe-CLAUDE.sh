@@ -1,0 +1,245 @@
+#!/usr/bin/env bash
+# lv2-dedupe-CLAUDE.sh
+#
+# Finds LV2 plugins that are installed twice (the same plugin URI in more than one *.lv2 bundle directory)
+# and removes the OLDEST bundle directory. Everything that is removed is first put in ONE backup archive:
+#   /OLD_PLUGINS.tar.gz        (paths inside the archive are relative to /, restore with: sudo tar -xzf /OLD_PLUGINS.tar.gz -C /)
+#
+# Safety rule: if any file in the directory that would be removed has the same date and time as, or is newer than,
+# the matching file in the directory that is kept, nothing is removed automatically. The content of both
+# directories is listed (kept one first) and you choose: remove the old one / remove the other one / no action.
+#
+# Usage:  ./lv2-dedupe-CLAUDE.sh [-n] [LV2 DIRECTORY ...]
+#   -n   dry run: show what would happen, change nothing (also never asks, conflicts count as "no action")
+#   default directories: $LV2_PATH entries, /usr/lib/lv2, /usr/local/lib/lv2, ~/.lv2, /zynthian/zynthian-plugins/lv2
+#   BACKUP=/path/file.tar.gz   use another backup file (default /OLD_PLUGINS.tar.gz)
+
+set -u
+ORIG_ARGS=("$@")
+BACKUP="${BACKUP:-/OLD_PLUGINS.tar.gz}"
+PROMPT_IN="${PROMPT_IN:-/dev/tty}"      # where answers are read from (testing only)
+DRY=0
+
+while getopts "nh" opt; do
+    case "$opt" in
+        n) DRY=1 ;;
+        *) sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    esac
+done
+shift $((OPTIND - 1))
+
+# ---------------------------------------------------------------------------------------------------------------
+say()  { printf '\r\033[K%s\n' "$*"; }
+bar()  {  # bar CURRENT TOTAL LABEL
+    local cur=$1 tot=$2 label=$3 w=30 f
+    [ "$tot" -lt 1 ] && tot=1
+    f=$((cur * w / tot))
+    printf '\r\033[K[%s%s] %3d%%  %s' "$(printf '%*s' "$f" '' | tr ' ' '#')" "$(printf '%*s' "$((w - f))" '' | tr ' ' '.')" \
+        "$((cur * 100 / tot))" "$label"
+}
+
+# Removing and writing / needs root: restart through sudo when needed
+if [ "$DRY" -eq 0 ] && [ "$(id -u)" -ne 0 ]; then
+    say "Root rights are needed (backup in /, removal in system folders): restarting with sudo..."
+    exec sudo -E "$0" "${ORIG_ARGS[@]}"
+fi
+
+REAL_USER="${SUDO_USER:-${USER:-root}}"
+REAL_HOME="$(getent passwd "$REAL_USER" | cut -d: -f6)"
+[ -z "$REAL_HOME" ] && REAL_HOME="$HOME"
+
+# ---------------------------------------------------------------------------------------------------------------
+# 1. Directories to search
+DIRS=()
+if [ "$#" -gt 0 ]; then
+    DIRS=("$@")
+else
+    IFS=':' read -r -a lvp <<< "${LV2_PATH:-}"
+    DIRS=("${lvp[@]}" /usr/lib/lv2 /usr/local/lib/lv2 "$REAL_HOME/.lv2" /zynthian/zynthian-plugins/lv2)
+fi
+
+declare -A SEEN=()          # realpath of a bundle -> 1
+declare -A NEWEST=()        # bundle -> newest file time (epoch seconds)
+declare -A URI_BUNDLES=()   # plugin URI -> bundles that contain it (one per line)
+BUNDLES=()
+
+say "Step 1/4: looking for LV2 bundles in:"
+for d in "${DIRS[@]}"; do
+    [ -n "$d" ] && [ -d "$d" ] && say "   $d"
+done
+
+for d in "${DIRS[@]}"; do
+    [ -n "$d" ] && [ -d "$d" ] || continue
+    for b in "$d"/*.lv2; do
+        [ -d "$b" ] || continue
+        rb="$(realpath "$b")"
+        [ -n "${SEEN[$rb]:-}" ] && continue
+        SEEN[$rb]=1
+        BUNDLES+=("$rb")
+    done
+done
+
+total=${#BUNDLES[@]}
+if [ "$total" -eq 0 ]; then
+    say "No LV2 bundles found."
+    exit 0
+fi
+
+# ---------------------------------------------------------------------------------------------------------------
+# 2. Read the plugin URIs and the age of every bundle
+i=0
+for b in "${BUNDLES[@]}"; do
+    i=$((i + 1))
+    bar "$i" "$total" "Step 2/4: reading $(basename "$b")"
+    newest="$(find "$b" -type f -printf '%T@\n' 2>/dev/null | cut -d. -f1 | sort -n | tail -1)"
+    NEWEST[$b]="${newest:-0}"
+
+    uris="$(cat "$b"/manifest.ttl "$b"/*.ttl 2>/dev/null | tr '\n\r' '  ' \
+            | grep -oE '<[^>]+>[[:space:]]+(a|rdf:type)[[:space:]]+[^.]*Plugin' \
+            | sed -E 's/^<([^>]+)>.*/\1/' | sort -u)"
+    [ -z "$uris" ] && uris="bundle-name:$(basename "$b")"
+    while IFS= read -r u; do
+        [ -z "$u" ] && continue
+        if [ -z "${URI_BUNDLES[$u]:-}" ]; then URI_BUNDLES[$u]="$b"; else URI_BUNDLES[$u]+=$'\n'"$b"; fi
+    done <<< "$uris"
+done
+say "Step 2/4: read $total bundles."
+
+# ---------------------------------------------------------------------------------------------------------------
+# 3. Duplicates: decide what to remove
+declare -A REMOVE=()        # bundle -> reason
+declare -A ASKED=()         # "a|b" -> 1
+CONFLICT_FILES=()
+
+human() { date -d "@$1" '+%Y-%m-%d %H:%M:%S'; }
+
+# conflict_check CANDIDATE KEEPER : true when a file of CANDIDATE is the same time as, or newer than, the keeper's
+conflict_check() {
+    local cand=$1 keep=$2 rel t kt
+    CONFLICT_FILES=()
+    while IFS=$'\t' read -r rel t; do
+        t="${t%.*}"
+        if [ -e "$keep/$rel" ]; then kt="$(stat -c %Y "$keep/$rel")"; else kt="${NEWEST[$keep]}"; fi
+        [ "$t" -ge "$kt" ] && CONFLICT_FILES+=("$rel")
+    done < <(find "$cand" -type f -printf '%P\t%T@\n')
+    [ "${#CONFLICT_FILES[@]}" -gt 0 ]
+}
+
+list_dir() { echo "   --- $1"; ls -lAR --time-style='+%Y-%m-%d %H:%M:%S' "$1" | sed 's/^/   /'; }
+
+ask() {  # ask KEEPER CANDIDATE ; sets ANSWER: cand | keep | none
+    local keep=$1 cand=$2 a
+    say ""
+    say "=================================================================================================="
+    say "CONFLICT: a file in the directory to be removed is the same date/time as, or newer than, the one kept."
+    say "   Files concerned (first 5 of ${#CONFLICT_FILES[@]}): ${CONFLICT_FILES[*]:0:5}"
+    say ""
+    say "KEPT (newest by file dates):"
+    list_dir "$keep"
+    say ""
+    say "WOULD BE REMOVED (oldest):"
+    list_dir "$cand"
+    say ""
+    ANSWER=none
+    [ "$DRY" -eq 1 ] && { say "(dry run: no question asked, treated as no action)"; return; }
+    while true; do
+        printf '   [1] remove %s\n   [2] remove %s\n   [n] no action (default)\n   Choice: ' "$cand" "$keep"
+        if ! read -r a < "$PROMPT_IN" 2>/dev/null; then echo; ANSWER=none; return; fi
+        case "${a:-n}" in
+            1) ANSWER=cand; return ;;
+            2) ANSWER=keep; return ;;
+            n|N|"") ANSWER=none; return ;;
+            *) echo "   Please answer 1, 2 or n." ;;
+        esac
+    done
+}
+
+say "Step 3/4: checking for double plugins..."
+found=0
+while IFS= read -r uri; do
+    [ -z "$uri" ] && continue
+    mapfile -t members <<< "${URI_BUNDLES[$uri]}"
+    live=()
+    for m in "${members[@]}"; do [ -z "${REMOVE[$m]:-}" ] && live+=("$m"); done
+    [ "${#live[@]}" -lt 2 ] && continue
+
+    # newest first
+    mapfile -t sorted < <(for m in "${live[@]}"; do printf '%s\t%s\n' "${NEWEST[$m]}" "$m"; done | sort -t$'\t' -k1,1nr -k2,2 | cut -f2)
+    keeper="${sorted[0]}"
+    say ""
+    say "Double plugin: $uri"
+    for m in "${sorted[@]}"; do say "   $m   (newest file: $(human "${NEWEST[$m]}"))"; done
+    found=1
+
+    for cand in "${sorted[@]:1}"; do
+        [ -n "${REMOVE[$cand]:-}" ] && continue
+        [ -n "${ASKED[$keeper|$cand]:-}" ] && continue
+        ASKED[$keeper|$cand]=1
+        if conflict_check "$cand" "$keeper"; then
+            ask "$keeper" "$cand"
+            case "$ANSWER" in
+                cand) REMOVE[$cand]="chosen (conflict), double of $uri" ;;
+                keep) REMOVE[$keeper]="chosen (conflict), double of $uri"; keeper="$cand" ;;
+                *)    say "   -> no action for $cand" ;;
+            esac
+        else
+            REMOVE[$cand]="older double of $uri"
+            say "   -> oldest, to be removed: $cand"
+        fi
+    done
+done < <(printf '%s\n' "${!URI_BUNDLES[@]}" | sort)
+
+[ "$found" -eq 0 ] && { say "No double plugins found. Nothing to do."; exit 0; }
+if [ "${#REMOVE[@]}" -eq 0 ]; then say ""; say "Nothing selected for removal."; exit 0; fi
+
+say ""
+say "To be removed (${#REMOVE[@]}):"
+for b in "${!REMOVE[@]}"; do say "   $b"; done | sort
+
+if [ "$DRY" -eq 1 ]; then
+    say ""
+    say "Dry run: nothing was backed up or removed."
+    exit 0
+fi
+
+# ---------------------------------------------------------------------------------------------------------------
+# 4. One backup archive, then remove
+say ""
+say "Step 4/4: backup to $BACKUP and removal"
+TMP="$(mktemp -d "$(dirname "$BACKUP")/.OLD_PLUGINS.XXXXXX")" || { say "Cannot create a temporary folder next to $BACKUP"; exit 1; }
+trap 'rm -rf "$TMP"' EXIT
+
+if [ -f "$BACKUP" ]; then
+    say "   $BACKUP exists: new plugins are added to it."
+    gzip -dc "$BACKUP" > "$TMP/old.tar" || { say "Cannot read the existing backup. Nothing removed."; exit 1; }
+else
+    tar -cf "$TMP/old.tar" -T /dev/null
+fi
+
+list=("${!REMOVE[@]}")
+n=0; tot=${#list[@]}
+for b in "${list[@]}"; do
+    n=$((n + 1))
+    bar "$n" "$tot" "backing up $(basename "$b")"
+    tar -rf "$TMP/old.tar" -C / "${b#/}" || { say "Backup failed for $b. Nothing removed."; exit 1; }
+done
+say "   compressing..."
+gzip -c "$TMP/old.tar" > "$TMP/new.tar.gz" || { say "Compression failed. Nothing removed."; exit 1; }
+
+say "   verifying the archive..."
+for b in "${list[@]}"; do
+    tar -tzf "$TMP/new.tar.gz" "${b#/}/" > /dev/null 2>&1 || tar -tzf "$TMP/new.tar.gz" 2>/dev/null | grep -q "^${b#/}/" \
+        || { say "Backup check failed for $b. Nothing removed."; exit 1; }
+done
+mv -f "$TMP/new.tar.gz" "$BACKUP" || { say "Cannot write $BACKUP. Nothing removed."; exit 1; }
+say "   backup ready: $BACKUP ($(du -h "$BACKUP" | cut -f1))"
+
+n=0
+for b in "${list[@]}"; do
+    n=$((n + 1))
+    bar "$n" "$tot" "removing $(basename "$b")"
+    rm -rf -- "$b"
+done
+say "Done: removed ${#list[@]} bundle(s). They are in $BACKUP."
+say "Restore with:  sudo tar -xzf $BACKUP -C /"
+say "Restart the host afterwards (pi-Stomp: sudo systemctl restart mod-ui, Zynthian: systemctl restart zynthian)."
