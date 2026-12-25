@@ -185,7 +185,32 @@ conflict_check() {
     [ "${#CONFLICT_FILES[@]}" -gt 0 ]
 }
 
-list_dir() { echo "   --- $1"; ls -lAR --time-style='+%Y-%m-%d %H:%M:%S' "$1" | sed 's/^/   /'; }
+# Every listing uses the same fixed-width columns, so dates and times line up exactly (also between two listings):
+#   YYYY-MM-DD HH:MM:SS  <size, 12 wide>  <path inside the bundle>
+list_dir() {
+    echo "   --- $1"
+    find "$1" -type f -printf '%TY-%Tm-%Td %TH:%TM:%TS\t%s\t%P\n' | LC_ALL=C sort -t$'\t' -k3 \
+        | awk -F'\t' '{ printf "   %s  %12d  %s\n", substr($1,1,19), $2, $3 }'
+}
+
+# compare_table KEEPER CANDIDATE : one row per file, the two dates side by side
+compare_table() {
+    local keep=$1 cand=$2 rel w=4 t
+    declare -A K=() R=()
+    declare -A ALL=()
+    while IFS=$'\t' read -r t rel; do K[$rel]="${t:0:19}"; ALL[$rel]=1; done \
+        < <(find "$keep" -type f -printf '%TY-%Tm-%Td %TH:%TM:%TS\t%P\n')
+    while IFS=$'\t' read -r t rel; do R[$rel]="${t:0:19}"; ALL[$rel]=1; done \
+        < <(find "$cand" -type f -printf '%TY-%Tm-%Td %TH:%TM:%TS\t%P\n')
+    for rel in "${!ALL[@]}"; do [ "${#rel}" -gt "$w" ] && w=${#rel}; done
+    printf '   %-*s  %-19s  %-19s\n' "$w" "file" "KEPT" "TO BE REMOVED"
+    printf '   %-*s  %-19s  %-19s\n' "$w" "$(printf '%*s' "$w" '' | tr ' ' '-')" "-------------------" "-------------------"
+    while IFS= read -r rel; do
+        local k="${K[$rel]:--}" r="${R[$rel]:--}" mark=""
+        [ "$r" != "-" ] && [ "$k" != "-" ] && [[ ! "$r" < "$k" ]] && mark="  <== same time or newer"
+        printf '   %-*s  %-19s  %-19s%s\n' "$w" "$rel" "$k" "$r" "$mark"
+    done < <(printf '%s\n' "${!ALL[@]}" | LC_ALL=C sort)
+}
 
 ask() {  # ask KEEPER CANDIDATE ; sets ANSWER: cand | keep | none
     local keep=$1 cand=$2 a
@@ -193,6 +218,9 @@ ask() {  # ask KEEPER CANDIDATE ; sets ANSWER: cand | keep | none
     say "=================================================================================================="
     say "CONFLICT: a file in the directory to be removed is the same date/time as, or newer than, the one kept."
     say "   Files concerned (first 5 of ${#CONFLICT_FILES[@]}): ${CONFLICT_FILES[*]:0:5}"
+    say ""
+    say "SIDE BY SIDE (dates aligned):"
+    compare_table "$keep" "$cand"
     say ""
     say "KEPT (newest by file dates):"
     list_dir "$keep"
@@ -228,7 +256,8 @@ while IFS= read -r uri; do
     keeper="${sorted[0]}"
     say ""
     say "Double plugin: ${uri//$'\t'/   name: }"
-    for m in "${sorted[@]}"; do say "   $m   (newest file: $(human "${NEWEST[$m]}"))"; done
+    w=0; for m in "${sorted[@]}"; do [ "${#m}" -gt "$w" ] && w=${#m}; done
+    for m in "${sorted[@]}"; do say "$(printf '   %-*s   newest file: %s' "$w" "$m" "$(human "${NEWEST[$m]}")")"; done
     found=1
 
     for cand in "${sorted[@]:1}"; do
