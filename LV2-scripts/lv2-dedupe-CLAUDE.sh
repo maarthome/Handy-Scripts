@@ -194,6 +194,12 @@ bin_info() {
     printf '%s  %s' "${t:0:19}" "$name"
 }
 
+# newest_files BUNDLE INDENT : the two newest files, "YYYY-MM-DD HH:MM:SS  path", newest first
+newest_files() {
+    find "$1" -type f -printf '%T@\t%TY-%Tm-%Td %TH:%TM:%TS\t%P\n' 2>/dev/null | sort -t$'\t' -k1,1nr -k3,3 | head -2 \
+        | awk -F'\t' -v ind="$2" '{ printf "%s%s  %s\n", ind, substr($2,1,19), $3 }'
+}
+
 # Every listing uses the same fixed-width columns, so dates and times line up exactly (also between two listings):
 #   YYYY-MM-DD HH:MM:SS  <size, 12 wide>  <path inside the bundle>
 list_dir() {
@@ -231,6 +237,12 @@ ask() {  # ask KEEPER CANDIDATE ; sets ANSWER: cand | keep | none
     say "EXECUTABLE (plugin binary), date and time:"
     say "$(printf '   %-14s  %s' 'KEPT' "$(bin_info "$keep")")"
     say "$(printf '   %-14s  %s' 'TO BE REMOVED' "$(bin_info "$cand")")"
+    say ""
+    say "THE TWO NEWEST FILES:"
+    say "   KEPT"
+    newest_files "$keep" "      "
+    say "   TO BE REMOVED"
+    newest_files "$cand" "      "
     say ""
     say "SIDE BY SIDE (dates aligned):"
     compare_table "$keep" "$cand"
@@ -270,7 +282,10 @@ while IFS= read -r uri; do
     say ""
     say "Double plugin: ${uri//$'\t'/   name: }"
     w=0; for m in "${sorted[@]}"; do [ "${#m}" -gt "$w" ] && w=${#m}; done
-    for m in "${sorted[@]}"; do say "$(printf '   %-*s   newest file: %s   binary: %s' "$w" "$m" "$(human "${NEWEST[$m]}")" "$(bin_info "$m")")"; done
+    for m in "${sorted[@]}"; do
+        say "$(printf '   %-*s   newest file: %s   binary: %s' "$w" "$m" "$(human "${NEWEST[$m]}")" "$(bin_info "$m")")"
+        newest_files "$m" "        two newest files: " | sed '2s/two newest files: /                  /'
+    done
     found=1
 
     for cand in "${sorted[@]:1}"; do
